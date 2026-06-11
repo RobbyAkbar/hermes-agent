@@ -92,6 +92,20 @@ def reconcile_profile_gateways(
     """
     actions: list[ReconcileAction] = []
 
+    # When the operator runs their own foreground gateway as the container
+    # command (e.g. `docker run ... gateway run` with
+    # HERMES_GATEWAY_NO_SUPERVISE=1), s6 must NOT also auto-start a
+    # supervised gateway from the persisted gateway_state.json: two gateways
+    # race the runtime lock and crash-loop the container. Register the slots
+    # (so `hermes gateway start` still has somewhere to land) but never
+    # auto-up them. The NO_SUPERVISE guard in
+    # `_maybe_migrate_legacy_gateway_run_state` only suppresses *synthesising*
+    # running-state on a stateless volume; this suppresses auto-start from a
+    # real persisted running-state too.
+    no_supervise = os.environ.get(
+        "HERMES_GATEWAY_NO_SUPERVISE", "",
+    ).lower() in ("1", "true", "yes")
+
     # Default profile — always register, even if nothing has ever
     # populated the root profile dir. The slot exists so
     # ``hermes gateway start`` (no ``-p``) has somewhere to land;
@@ -105,7 +119,9 @@ def reconcile_profile_gateways(
         dry_run=dry_run,
     )
     default_prior_state = legacy_default_state or _read_prior_state(hermes_home)
-    default_should_start = default_prior_state in _AUTOSTART_STATES
+    default_should_start = (
+        not no_supervise and default_prior_state in _AUTOSTART_STATES
+    )
     if not dry_run:
         _cleanup_stale_runtime_files(hermes_home)
         _register_service(scandir, "default", start=default_should_start)
@@ -140,7 +156,9 @@ def reconcile_profile_gateways(
                 continue
 
             prior_state = _read_prior_state(entry)
-            should_start = prior_state in _AUTOSTART_STATES
+            should_start = (
+                not no_supervise and prior_state in _AUTOSTART_STATES
+            )
 
             if not dry_run:
                 _cleanup_stale_runtime_files(entry)

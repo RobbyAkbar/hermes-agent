@@ -663,3 +663,71 @@ def test_profiles_default_subdir_is_skipped_with_warning(
     assert any(
         "profiles/default/" in record.message for record in caplog.records
     )
+
+
+# ---------------------------------------------------------------------------
+# HERMES_GATEWAY_NO_SUPERVISE — the operator runs their own foreground
+# gateway (e.g. `docker run ... gateway run` with NO_SUPERVISE=1), so the
+# reconciler must NOT auto-start a competing supervised gateway from the
+# persisted gateway_state.json. Auto-starting one races the foreground
+# gateway for the runtime lock and crash-loops the container.
+# ---------------------------------------------------------------------------
+
+
+def test_no_supervise_does_not_autostart_running_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HERMES_GATEWAY_NO_SUPERVISE", "1")
+    scandir = tmp_path / "run-service"; scandir.mkdir()
+    _seed_default_root(tmp_path, state="running")
+
+    actions = reconcile_profile_gateways(
+        hermes_home=tmp_path, scandir=scandir, dry_run=False,
+    )
+
+    default_actions = [a for a in actions if a.profile == "default"]
+    assert default_actions == [ReconcileAction(
+        profile="default", prior_state="running", action="registered",
+    )]
+    # Registered DOWN — the down marker keeps s6-svscan from starting it.
+    assert (scandir / "gateway-default" / "down").exists()
+
+
+def test_no_supervise_does_not_autostart_running_named_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HERMES_GATEWAY_NO_SUPERVISE", "true")
+    scandir = tmp_path / "run-service"; scandir.mkdir()
+    _make_profile(tmp_path, "coder", state="running")
+
+    actions = reconcile_profile_gateways(
+        hermes_home=tmp_path, scandir=scandir, dry_run=False,
+    )
+
+    assert _named_actions(actions) == [ReconcileAction(
+        profile="coder", prior_state="running", action="registered",
+    )]
+    assert (scandir / "gateway-coder" / "down").exists()
+
+
+def test_supervise_default_still_autostarts_running_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without NO_SUPERVISE, the normal s6 contract is unchanged: a
+    persisted running state still auto-starts the default gateway."""
+    monkeypatch.delenv("HERMES_GATEWAY_NO_SUPERVISE", raising=False)
+    scandir = tmp_path / "run-service"; scandir.mkdir()
+    _seed_default_root(tmp_path, state="running")
+
+    actions = reconcile_profile_gateways(
+        hermes_home=tmp_path, scandir=scandir, dry_run=False,
+    )
+
+    default_actions = [a for a in actions if a.profile == "default"]
+    assert default_actions == [ReconcileAction(
+        profile="default", prior_state="running", action="started",
+    )]
+    assert not (scandir / "gateway-default" / "down").exists()
