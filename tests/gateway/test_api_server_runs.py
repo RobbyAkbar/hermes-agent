@@ -443,6 +443,39 @@ class TestStartRun:
             assert events[-1]["output"] == "Done."
 
     @pytest.mark.asyncio
+    async def test_events_stream_forwards_native_reasoning_deltas(self, adapter):
+        """Native reasoning (e.g. a Responses reasoning summary) reaches /v1/runs clients as
+        ``reasoning.delta``; without a sink it was dropped and reasoning.available suppressed."""
+        import json
+        app = _create_runs_app(adapter)
+
+        def create_agent(**kwargs):
+            reasoning = kwargs["reasoning_callback"]
+            agent = MagicMock()
+
+            def run_conversation(**_kw):
+                reasoning("**Weighing the clauses**")
+                reasoning("")  # empty chunks are not events
+                reasoning(" Clause 3 is broadest.")
+                return {"final_response": "Pasal 3."}
+
+            agent.run_conversation.side_effect = run_conversation
+            agent.session_prompt_tokens = agent.session_completion_tokens = agent.session_total_tokens = 0
+            return agent
+
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_create_agent", side_effect=create_agent):
+                resp = await cli.post("/v1/runs", json={"input": "hello"})
+                run_id = (await resp.json())["run_id"]
+                body = await (await cli.get(f"/v1/runs/{run_id}/events")).text()
+
+        events = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
+        assert [(e["event"], e.get("text")) for e in events[:-1]] == [
+            ("reasoning.delta", "**Weighing the clauses**"), ("reasoning.delta", " Clause 3 is broadest."),
+        ]
+        assert events[-1]["event"] == "run.completed"
+
+    @pytest.mark.asyncio
     async def test_start_passes_request_model_provider_options_to_create_agent(self, adapter):
         app = _create_runs_app(adapter)
         model_options = {"reasoning_effort": "medium", "service_tier": "priority"}
