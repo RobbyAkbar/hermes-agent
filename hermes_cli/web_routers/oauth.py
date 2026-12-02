@@ -19,7 +19,7 @@ from hermes_cli.auth_constants import _codex_err
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_oauth import (  # session registry re-exported: tests and callers use these names
     _drop_oauth_session, _external_process_cli_command, _gc_oauth_sessions, _new_oauth_session, _oauth_profile_name,
-    _oauth_sessions, _oauth_sessions_lock, _start_poller, _track_oauth_setup, _truncate_token,
+    _oauth_sessions, _oauth_sessions_lock, _scoped_card, _start_poller, _track_oauth_setup, _truncate_token,
 )
 from hermes_cli.web_models import OAuthSubmitBody
 from hermes_cli.web_routers import oauth_pkce
@@ -627,7 +627,7 @@ def _build_oauth_catalog() -> list[dict[str, Any]]:
     for entry in _OAUTH_PROVIDER_CATALOG:
         if entry["id"] not in seen:
             seen.add(entry["id"])
-            rows.append(dict(entry))
+            rows.append(_scoped_card(entry))
     try:
         from hermes_cli.provider_catalog import provider_catalog
         for d in provider_catalog():
@@ -677,6 +677,8 @@ async def list_oauth_providers(profile: Optional[str] = None):
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
                 "disconnect_command": _oauth_provider_disconnect_command(p),
                 "disconnectable": disconnect_hint is None, "status": status, **p.get("card_extras", {}),
+                # Only a card that declares it carries `completion`; absent means `provider` (Desktop default).
+                **({"completion": p["completion"]} if p.get("completion") else {}),
             })
         return {"providers": providers}
 

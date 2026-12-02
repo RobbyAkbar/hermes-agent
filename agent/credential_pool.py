@@ -1184,13 +1184,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     # ``invalid_grant``. These helpers adopt the fresher pair from wherever the
     # provider's token authority lives, clearing stale exhaustion state.
 
-    def _sync_anthropic_entry_from_credentials_file(self, entry: PooledCredential) -> PooledCredential:
-        """Sync a claude_code entry from ~/.claude/.credentials.json if tokens differ."""
+    def _sync_anthropic_entry_from_credentials_file(self, entry: PooledCredential, creds=None) -> PooledCredential:
+        """Sync a claude_code entry from ~/.claude/.credentials.json (or ``creds`` read already) if tokens differ."""
         if self.provider != "anthropic" or entry.source != "claude_code":
             return entry
         try:
             from agent.anthropic_credentials import read_claude_code_credentials
-            creds = read_claude_code_credentials()
+            creds = read_claude_code_credentials() if creds is None else creds
             if not creds:
                 return entry
             file_refresh = creds.get("refreshToken", "")

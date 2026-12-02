@@ -128,6 +128,17 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
     return default
 
 
+def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:
+    """A curated card rendered in the caller's profile scope: a discontinued login's command is its remedy,
+    ``hermes [-p <profile> ]model``, which must change THIS profile's model, not the sticky one."""
+    from agent.turn_failure_copy import discontinued_login_remedy, oauth_relogin_command
+
+    card = dict(entry)
+    if discontinued_login_remedy(card["id"]):
+        card["cli_command"] = oauth_relogin_command(card["id"])
+    return card
+
+
 # Hand-tuned OAuth/account cards: the bits not derivable from the unified provider catalog
 # (``flow``, ``status_fn``, ``cli_command``, display order). OVERRIDE BASE for
 # ``_build_oauth_catalog()``, which unions them with every accounts-tab provider so new
@@ -143,8 +154,10 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
      "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
      "status_fn": None},
     {"id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
-     "cli_command": "hermes auth add qwen-oauth", "docs_url": "https://github.com/QwenLM/qwen-code",
-     "status_fn": None},
+     # The login is discontinued: the fix is an API-key Qwen provider picked in `hermes model`, which
+     # saves that choice itself, so the re-check confirms the saved model (#161244).
+     "cli_command": "hermes model", "docs_url": "https://github.com/QwenLM/qwen-code",
+     "status_fn": None, "completion": "saved_model"},
     # Structurally device-code (verification URI + user code + token polling) with a PKCE
     # code-binding extension that doesn't change the operator UX.
     {"id": "minimax-oauth", "name": "MiniMax (OAuth)", "flow": "device_code",
