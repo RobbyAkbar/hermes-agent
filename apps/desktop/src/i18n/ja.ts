@@ -3644,10 +3644,11 @@ export const jaOverrides = {
   prompts: {
     gatewayDisconnected: 'Hermes ゲートウェイが接続されていません',
     sudoSendFailed: 'sudo パスワードを送信できませんでした',
+    sudoRequestClosed: 'コマンドはパスワードの待機を終了しました。もう一度実行してください。',
     secretSendFailed: 'シークレットを送信できませんでした',
     sudoTitle: '管理者パスワード',
     sudoDesc:
-      'sudo パスワードを入力する前にコマンドを確認してください。パスワードは実行するエージェントに送信され、このセッション中キャッシュされます。',
+      'sudo パスワードを入力する前にコマンドを確認してください。Hermes はパスワードをメモリ上に保持し、モデルではなく sudo に渡します。このコマンドと、このセッション内で以降に実行される sudo コマンドに使われます。コマンドの出力は通常どおりモデルに送られます。',
     sudoCommandUnavailable:
       'エージェントからコマンドが提供されていません。会話で確認できない場合はキャンセルしてください。',
     sudoInstallDesc:
