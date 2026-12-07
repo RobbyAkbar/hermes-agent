@@ -26,7 +26,7 @@ import { foldIncludes, normalize } from '@/lib/text'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { cn } from '@/lib/utils'
 import { $customModels, addCustomModel, customModelCandidate, withCustomModels } from '@/store/custom-models'
-import { $localModelsEnabled } from '@/store/local-models-flag'
+import { $localModelsEnabled, localModelsSelectable } from '@/store/local-models-flag'
 import {
   type LocalModelsOwner,
   runningModelDownloads,
@@ -51,6 +51,7 @@ import { Skeleton } from './ui/skeleton'
 interface ModelPickerDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  onCloseAutoFocus?: (event: Event) => void
   gw?: HermesGateway
   sessionId?: string | null
   currentModel: string
@@ -73,6 +74,7 @@ interface ModelPickerDialogProps {
 export function ModelPickerDialog({
   open,
   onOpenChange,
+  onCloseAutoFocus,
   gw,
   sessionId,
   currentModel,
@@ -108,8 +110,9 @@ export function ModelPickerDialog({
   // over the router's SSE stream). Polled only while the picker is open —
   // 2s idle cadence is enough for a bar under a ~40s load. Errors read as
   // "nothing loading" (remote-only installs have no local-models routes).
-  // Every local-models read here sits behind the --local launch flag (strict:
-  // the llamacpp provider group hides even with staged models on disk).
+  // Local-runtime management (status polling, download rows) stays behind the
+  // --local launch flag; browser-hosted model selection is governed by
+  // localModelsSelectable() in ModelResults below.
   const localModelsEnabled = $localModelsEnabled.get()
 
   const owner: LocalModelsOwner = useLocalModelsOwner(profile, ownerConnectionId)
@@ -196,6 +199,7 @@ export function ModelPickerDialog({
       <DialogContent
         bodyClassName="gap-0 overflow-hidden p-0"
         className={cn('max-h-[85vh] max-w-2xl', contentClassName)}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader className="border-b border-border px-4 py-3">
           <DialogTitle>{copy.title}</DialogTitle>
@@ -313,10 +317,12 @@ function ModelResults({
   // Only configured providers (those with curated models) are selectable
   // here. Switching to a NOT-yet-configured provider goes through the
   // "Add provider" footer button, which opens the full onboarding selector.
-  // The local provider sits behind the --local launch flag (strict: staged
-  // models on disk don't show without it). Module-level read — a launch flag
-  // can't change mid-session.
-  const localModelsShown = $localModelsEnabled.get()
+  // On native Desktop the local provider sits behind the --local launch flag
+  // (strict: staged models on disk don't show without it). The Webapp has no
+  // such flag, so it lists whatever Local provider the backend advertises
+  // (management stays gated on $localModelsEnabled). A launch flag can't change
+  // mid-session.
+  const localModelsShown = localModelsSelectable()
 
   const configured = providers.filter(
     p => (p.models ?? []).length > 0 && (localModelsShown || p.slug !== LOCAL_PROVIDER_SLUG)
