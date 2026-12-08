@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+import json
+import os
 import re
 import tomllib
 
@@ -213,6 +215,10 @@ class CoreBaseClosure:
 
 
 _CORE_LOCK_CLOSURE_CACHE: dict[tuple, CoreBaseClosure | None] = {}
+_SITE_DISTS_CACHE: dict[tuple, dict[str, frozenset[str]] | None] = {}
+# The sealed base closure, kept in the install's state folder: every CLI process (each `hermes`
+# command) otherwise parses uv.lock and reads every dist's METADATA again (~0.2 s).
+_BASE_CLOSURE_FILE = "base-closure.json"
 _ROOT_SOURCES = ({"editable": "."}, {"virtual": "."}, {"directory": "."})
 
 
@@ -463,7 +469,30 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
     """Read installed distribution versions from a single ``site-packages`` directory.
 
     Returns ``None`` if *site_dir* is missing or unreadable so callers fail conservatively.
+    Memoized per process on the directory's dist names (they carry the versions), so each plugin
+    checked against the same environment does not read every METADATA again.
     """
+    names = _dist_names(site_dir)
+    key = (str(site_dir), names)
+    if names is not None and key in _SITE_DISTS_CACHE:
+        return _SITE_DISTS_CACHE[key]
+    result = _read_site_dists_uncached(site_dir)
+    if names is not None:
+        if len(_SITE_DISTS_CACHE) >= 32:
+            _SITE_DISTS_CACHE.clear()
+        _SITE_DISTS_CACHE[key] = result
+    return result
+
+
+def _dist_names(site_dir: Path) -> tuple[str, ...] | None:
+    """The installed-distribution entries of *site_dir* (name and version in each), or ``None``."""
+    try:
+        return tuple(sorted(n for n in os.listdir(site_dir) if n.endswith((".dist-info", ".egg-info"))))
+    except OSError:
+        return None
+
+
+def _read_site_dists_uncached(site_dir: Path) -> dict[str, frozenset[str]] | None:
     import importlib.metadata
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
@@ -545,16 +574,80 @@ def _resolve_base_closure(
     root = _canonical_core_root(project_root)
     if root is None:
         return None
+    payload = payload_venv(root)
+    if payload is None:
+        return read_core_base_closure(root, target_env=target_env)
+    site = site_packages(payload)
+    key = _sealed_closure_key(root, site, target_env)
+    stored = _load_sealed_closure(root, key)
+    if stored is not None:
+        return stored
     lock_closure = read_core_base_closure(root, target_env=target_env)
     if lock_closure is None:
         return None
-    payload = payload_venv(root)
-    if payload is None:
-        return lock_closure
-    site_dists = _read_site_packages_distributions(site_packages(payload))
+    site_dists = _read_site_packages_distributions(site)
     if site_dists is None:
         return None
-    return _intersect_closure_with_site(lock_closure, site_dists)
+    closure = _intersect_closure_with_site(lock_closure, site_dists)
+    _store_sealed_closure(root, key, closure)
+    return closure
+
+
+def _sealed_closure_key(root: Path, site: Path, env: Mapping[str, str]) -> dict | None:
+    """What a stored sealed closure was computed from: uv.lock (as the in-process cache keys it), the
+    payload's dist names and the marker environment. ``None`` (never stored) when unreadable."""
+    try:
+        lock = (root / "uv.lock").stat()
+    except OSError:
+        return None
+    names = _dist_names(site)
+    if names is None:
+        return None
+    return {"lock": [str(root / "uv.lock"), lock.st_mtime_ns, lock.st_size], "site": [str(site), list(names)],
+            "env": dict(sorted(env.items()))}
+
+
+def _sealed_closure_path(root: Path) -> Path:
+    from pm.environments import install_state_dir
+    return install_state_dir(root) / _BASE_CLOSURE_FILE
+
+
+def _load_sealed_closure(root: Path, key: dict | None) -> CoreBaseClosure | None:
+    if key is None:
+        return None
+    try:
+        data = json.loads(_sealed_closure_path(root).read_text(encoding="utf-8"))
+        if data.get("key") != key:
+            return None
+        closure = data["closure"]
+        return CoreBaseClosure(
+            versions={name: frozenset(vers) for name, vers in closure["versions"].items()},
+            extras=frozenset((name, extra) for name, extra in closure["extras"]),
+            extra_targets={(name, extra): frozenset(targets) for name, extra, targets in closure["extra_targets"]},
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _store_sealed_closure(root: Path, key: dict | None, closure: CoreBaseClosure) -> None:
+    """Best effort and atomic; only into a state folder that already exists (never creates install state)."""
+    if key is None:
+        return
+    path = _sealed_closure_path(root)
+    if not path.parent.is_dir():
+        return
+    data = {"key": key, "closure": {
+        "versions": {name: sorted(vers) for name, vers in closure.versions.items()},
+        "extras": sorted(closure.extras),
+        "extra_targets": sorted([name, extra, sorted(targets)]
+                                for (name, extra), targets in dict(closure.extra_targets).items()),
+    }}
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
 
 
 def _pyproject_uv_sources(pyproject: Path | None) -> frozenset[str] | None:
