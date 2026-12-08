@@ -552,6 +552,14 @@ RUN mkdir -p /opt/data && chmod 0644 /opt/hermes/tools/facts.json && \
     find /opt/hermes/uv-cache ! -type l -perm -0002 -exec chmod o-w {} +
 # Build helpers use system Python above; TUI gateway children need the sealed runtime.
 ENV HERMES_PYTHON=/opt/hermes/.venv/bin/python
+# The `hermes` launcher sets PYTHONPYCACHEPREFIX (defaulting to $HOME/.cache),
+# and a prefix hides every __pycache__ beside the sources. With
+# PYTHONDONTWRITEBYTECODE nothing is ever cached, so each CLI call and gateway
+# boot recompiled ~12k modules (~3 s CPU). Ship the bytecode under a fixed,
+# immutable prefix instead: `profile create` 8.6 s -> 5 s, gateway boot -5 s.
+ENV PYTHONPYCACHEPREFIX=/opt/hermes/.pycache
+RUN /opt/hermes/.venv/bin/python -m compileall -q -j0 \
+        -x '/(node_modules|tests|website|uv-cache)/' /opt/hermes
 VOLUME [ "/opt/data" ]
 
 # The image ENTRYPOINT is a tiny dispatcher rather than `/init` directly.
