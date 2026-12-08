@@ -6,7 +6,6 @@ accepts (comments, spaces around ``=``, quotes, ``export``) and the runtime's pr
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,14 +13,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-STAGE2_HOOK = REPO / "docker" / "stage2-hook.sh"
-
-
-def _block() -> str:
-    text = STAGE2_HOOK.read_text()
-    start = text.index("# --- Migrate persisted config schema ---")
-    end = text.index("\nfi\n", text.index("docker_config_migrate.py failed", start)) + len("\nfi\n")
-    return text[start:end]
+STAGE2_SETUP = REPO / "scripts" / "docker_stage2_setup.py"
 
 
 def _env(root: Path, backend_env: str | None) -> dict:
@@ -33,27 +25,20 @@ def _env(root: Path, backend_env: str | None) -> dict:
 
 
 def _run(home: Path, backend_env: str | None) -> str:
-    """The checked-in stage2 block, with only the migration replaced by a marker."""
-    if shutil.which("sh") is None:
-        pytest.skip("sh not available")
+    """stage2's migration step (scripts/docker_stage2_setup.py), with only the migration script replaced
+    by a marker."""
     root = home.parent
-    bin_dir = root / "bin"  # s6-setuidgid is not a valid sh function name: stub it on PATH
-    bin_dir.mkdir(exist_ok=True)
-    stub = bin_dir / "s6-setuidgid"
-    stub.write_text('#!/bin/sh\nshift\ncase "$*" in *docker_config_migrate.py*) echo MIGRATE_RAN ;; *) exec "$@" ;; esac\n')
-    stub.chmod(0o755)
-    venv_bin = root / "install" / ".venv" / "bin"
-    venv_bin.mkdir(parents=True, exist_ok=True)
-    python = venv_bin / "python"  # a wrapper, not a symlink: a moved venv symlink loses its site-packages
-    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-    python.chmod(0o755)
-    script = (
-        "set -eu\n"
-        + f'PATH="{bin_dir}:$PATH"\nHERMES_HOME="{home}"\nINSTALL_DIR="{root / "install"}"\n'
-        + _block()
-    )
-    proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=60,
-                          stdin=subprocess.DEVNULL, env=_env(root, backend_env), check=False)
+    migrate = root / "install" / "scripts" / "docker_config_migrate.py"
+    migrate.parent.mkdir(parents=True, exist_ok=True)
+    migrate.write_text('print("MIGRATE_RAN")\n')
+    code = ("import runpy, sys\n"
+            "from pathlib import Path\n"
+            "setup = runpy.run_path(sys.argv[1])\n"
+            "home, install = Path(sys.argv[2]), Path(sys.argv[3])\n"
+            "setup['migrate_config'](home, install, setup['config_backend'](home))\n")
+    proc = subprocess.run([sys.executable, "-c", code, str(STAGE2_SETUP), str(home), str(root / "install")],
+                          capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                          env=_env(root, backend_env), cwd=str(root), check=False)
     assert proc.returncode == 0, proc.stderr
     assert "could not determine the config backend" not in proc.stdout, proc.stdout
     return proc.stdout

@@ -615,70 +615,26 @@ if [ -S /.fly/api ]; then
     fi
 fi
 
-# --- Migrate persisted config schema ---
-# Docker image upgrades replace the code under $INSTALL_DIR but preserve
-# $HERMES_HOME on the mounted volume. Run the same safe, non-interactive
-# config-schema migrations that `hermes update` runs for non-Docker installs,
-# after first-boot seeding and before supervised gateway services start.
-# Set HERMES_SKIP_CONFIG_MIGRATION=1 for controlled/manual migrations.
-# Remote config mode (HERMES_CONFIG_BACKEND=remote) has no local config to migrate: the agent
-# migrates the fetched document in memory and never writes it back, so a leftover config.yaml must
-# not be migrated or treated as live. The backend is decided by the agent's own selection (same
-# dotenv parser and precedence as at boot: container env, $HERMES_HOME/.env, managed .env), never
-# by a second grammar here. If it cannot be decided, nothing is migrated: the agent still decides
-# at boot, and a file-mode migration simply waits for the next boot.
-_config_backend=$(s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" -c '
-import sys
-from pathlib import Path
-from hermes_cli.env_loader import selected_config_backend_name
-print(selected_config_backend_name(Path(sys.argv[1])))
-' "$HERMES_HOME" 2>/dev/null) || _config_backend=""
-if [ "$_config_backend" = "remote" ]; then
-    echo "[stage2] HERMES_CONFIG_BACKEND=remote: skipping docker_config_migrate.py"
-elif [ -z "$_config_backend" ]; then
-    echo "[stage2] Warning: could not determine the config backend; skipping docker_config_migrate.py"
-elif [ -f "$HERMES_HOME/config.yaml" ]; then
-    s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/docker_config_migrate.py" \
-        || echo "[stage2] Warning: docker_config_migrate.py failed; continuing"
-fi
-
-# --- Refresh the dependency generation for this image ---
-# Opt-in dependencies (lazy extras, plugin deps) live in PM generations on the
-# volume, selected by $HERMES_HOME/installs/*/facts.json. An image upgrade
-# replaces uv.lock under that durable selection, so re-resolve it here, before
-# any supervised service boots onto a generation built for the previous image.
-# A selection the image's own environment already is boots that environment
-# instead of a rebuilt copy on the volume. On failure (e.g. offline) or when the
-# volume has no room for the rebuild, PM falls back to the image's own
-# environment and keeps the extras recorded for the next boot or install. Then collect the
-# generations nothing selects any more: no service holds a lease yet, and
-# collect_generations keeps anything younger than a day.
-s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" -c '
-from pathlib import Path
-from hermes_cli.runtime_state import collect_generations
-from pm.environments import install_state_dir
-from pm.recovery import refresh_dependencies
-from pm.runtime import collect_runtime_generations
-root = Path("'"$INSTALL_DIR"'")
-print("[stage2] dependency environment:", refresh_dependencies(root))
-removed = collect_generations(root) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
-print("[stage2] collected", len(removed), "unused dependency generations")
-' || echo "[stage2] Warning: dependency refresh failed; continuing"
-
-# --- Ensure default catalog plugins are installed before services start ---
-# Runs a bounded foreground pass as the hermes user so default plugins (and
-# their Python dependency generations) are live for the very first session.
-# It holds only for kinds read once at start; platform defaults go on
-# installing in the background and the running gateway serves them as they land.
-# Skipped when HERMES_CONFIG_BACKEND=remote (same gate as config migration
-# above); any non-zero exit logs a warning and continues so boot never stalls.
-if [ "$_config_backend" = "remote" ]; then
-    echo "[stage2] HERMES_CONFIG_BACKEND=remote: skipping default plugins preflight"
-else
-    s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" -m hermes_cli.default_plugins ensure \
-        --json --timeout 300 \
-        || echo "[stage2] Warning: default plugins not settled; continuing"
-fi
+# --- Migrate config, refresh dependencies, install default plugins, sync bundled skills ---
+# One Python process runs the four steps (scripts/docker_stage2_setup.py; each was its own
+# interpreter start, ~0.3 s of a new container's boot spent importing the same modules again).
+# A failing step prints its warning and the next one still runs.
+#   - Config migration: docker image upgrades replace the code under $INSTALL_DIR but preserve
+#     $HERMES_HOME, so run the same safe, non-interactive config-schema migrations `hermes update`
+#     runs elsewhere (HERMES_SKIP_CONFIG_MIGRATION=1 for controlled/manual migrations). Skipped in
+#     remote config mode (HERMES_CONFIG_BACKEND=remote: the agent migrates the fetched document in
+#     memory, so a leftover config.yaml must not be migrated) and when the backend cannot be decided
+#     (the agent's own selection decides: same dotenv parser and precedence as at boot).
+#   - Dependency generation: an image upgrade replaces uv.lock under the durable PM selection in
+#     $HERMES_HOME/installs/*/facts.json, so re-resolve it before any supervised service boots onto a
+#     generation built for the previous image (offline or out of room: PM falls back to the image's
+#     own environment), then collect generations nothing selects any more (younger than a day kept).
+#   - Default catalog plugins: a bounded foreground pass, so defaults are live for the first session
+#     (skipped in remote config mode). It holds only for kinds read once at start; platform defaults go
+#     on installing in the background and the running gateway serves them as they land.
+#   - Bundled skills: synced into $HERMES_HOME/skills.
+as_hermes "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/docker_stage2_setup.py" "$HERMES_HOME" "$INSTALL_DIR" \
+    || echo "[stage2] Warning: setup steps failed; continuing"
 
 # auth.json: bootstrap from env on first boot only. Same semantics as the
 # pre-s6 entrypoint — the [ ! -f ] guard is critical to avoid clobbering
@@ -764,17 +720,6 @@ if [ ! -f "$HERMES_HOME/gateway_state.json" ] && \
         chmod 644 "$HERMES_HOME/gateway_state.json" 2>/dev/null \
             || echo "[stage2] Warning: could not set gateway_state.json permissions" >&2
     fi
-fi
-
-# --- Sync bundled skills ---
-# Invoke the venv's python by absolute path so we don't need a `sh -c`
-# wrapper to source the activate script. This is safe because
-# skills_sync.py doesn't depend on any environment exports beyond what
-# the python binary's own bin-stub already sets up (sys.path is rooted
-# at the venv's site-packages by virtue of running .venv/bin/python).
-if [ -d "$INSTALL_DIR/skills" ]; then
-    as_hermes "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/tools/skills_sync.py" \
-        || echo "[stage2] Warning: skills_sync.py failed; continuing"
 fi
 
 # --- Check the pinned Chromium binary ---
