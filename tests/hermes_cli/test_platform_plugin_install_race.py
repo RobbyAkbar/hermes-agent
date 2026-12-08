@@ -372,3 +372,24 @@ def test_catalog_platforms_makes_no_network_fetch_when_lazy_installs_off(tmp_pat
     installed = catalog_platforms.recover_in(home, report=notices.append)
     assert installed == []
     assert any("fluxer-platform" in msg and "hermes plugins install" in msg for msg in notices), notices
+
+
+def test_pending_entries_reads_the_home_dotenv_once_for_the_whole_catalog(tmp_path, monkeypatch):
+    """A gateway start waits on this pass: reading the home's .env again for every catalog platform entry
+    cost ~0.7 s, so it is resolved once and every entry checks its credentials against that."""
+    from hermes_cli import catalog_platforms, env_loader
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("FLUXER_BOT_TOKEN=tok\n", encoding="utf-8")
+    monkeypatch.delenv("FLUXER_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    reads = []
+    real = env_loader.resolve_home_dotenv
+    monkeypatch.setattr(env_loader, "resolve_home_dotenv", lambda h, **kw: reads.append(h) or real(h, **kw))
+
+    pending = [entry.name for entry in catalog_platforms.pending_entries(home)]
+
+    assert "fluxer-platform" in pending
+    assert len(reads) == 1

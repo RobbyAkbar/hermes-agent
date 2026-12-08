@@ -560,6 +560,9 @@ ENV HERMES_PYTHON=/opt/hermes/.venv/bin/python
 ENV PYTHONPYCACHEPREFIX=/opt/hermes/.pycache
 RUN /opt/hermes/.venv/bin/python -m compileall -q -j0 \
         -x '/(node_modules|tests|website|uv-cache)/' /opt/hermes
+# The in-tree plugin catalog parsed once here: a gateway start and the default-plugins pass each read
+# it, and parsing its ~2.7k YAML files took ~1.3 s every time (hermes_cli.plugin_catalog.load_catalog).
+RUN /opt/hermes/.venv/bin/python -c 'from hermes_cli.plugin_catalog import write_catalog_index; write_catalog_index()'
 VOLUME [ "/opt/data" ]
 
 # The image ENTRYPOINT is a tiny dispatcher rather than `/init` directly.
