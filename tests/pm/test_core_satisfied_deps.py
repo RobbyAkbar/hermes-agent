@@ -1086,3 +1086,80 @@ def test_assess_workspace_membership_single_source_of_truth(tmp_path):
     assert needs_workspace_member(multi_decl, project_root=REPO_ROOT) is multi_res.needs_member
 
 
+
+
+# ── The sealed base closure survives the process (each `hermes` command is a new one) ──
+
+
+def _sealed_core(tmp_path: Path) -> tuple[Path, Path]:
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    _fixtures._wheel(wheels, "corepkg", "1.2.0")
+    payload = tmp_path / "payload"
+    core = payload / "hermes"
+    core.mkdir(parents=True)
+    (core / "pyproject.toml").write_text(
+        '[project]\nname = "fake-core"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        'dependencies = ["corepkg==1.2.0"]\n'
+        "[tool.uv]\npackage = false\nno-index = true\n"
+        f"find-links = [{json.dumps(wheels.as_posix())}]\n",
+        encoding="utf-8",
+    )
+    subprocess.run([shutil.which("uv"), "lock", "--python", sys.executable], cwd=core, check=True,
+                   capture_output=True, text=True, timeout=120)
+    pvenv = payload / "venv"
+    pvenv.mkdir()
+    (pvenv / "pyvenv.cfg").write_text(f"version = {sys.version_info.major}.{sys.version_info.minor}.0\n",
+                                      encoding="utf-8")
+    from pm.environments import site_packages
+    psite = site_packages(pvenv)
+    _make_dist_info(psite, "corepkg", "1.2.0")
+    (payload / "manifest.json").write_text(
+        json.dumps({"repo": "hermes", "venv": "venv", "store": "tools", "runtime": {"commands": {"hermes": "bin/hermes"}}}),
+        encoding="utf-8",
+    )
+    return core, psite
+
+
+def _new_process(monkeypatch) -> None:
+    """Forget what this process computed, as the next `hermes` command starts without it."""
+    from pm import plugin_declarations as pd
+    monkeypatch.setattr(pd, "_CORE_LOCK_CLOSURE_CACHE", {})
+    monkeypatch.setattr(pd, "_SITE_DISTS_CACHE", {}, raising=False)
+
+
+def test_the_next_cli_process_reuses_the_sealed_closure_instead_of_parsing_uv_lock(tmp_path, monkeypatch):
+    from pm import plugin_declarations as pd
+    from pm.environments import install_state_dir
+    core, _ = _sealed_core(tmp_path)
+    install_state_dir(core).mkdir(parents=True, exist_ok=True)
+    plug = read_python_declaration(_write_plugin(tmp_path / "core-plug",
+                                                 manifest='name: core-plug\npython_dependencies: ["corepkg>=1,<2"]\n'))
+    assert needs_workspace_member(plug, project_root=core) is False
+
+    _new_process(monkeypatch)
+    monkeypatch.setattr(pd, "_parse_core_base_closure", lambda *a, **k: pytest.fail("uv.lock parsed again"))
+    monkeypatch.setattr(pd, "_read_site_packages_distributions", lambda *a, **k: pytest.fail("METADATA read again"))
+    assert needs_workspace_member(plug, project_root=core) is False
+
+
+def test_a_changed_payload_is_not_judged_by_the_stored_closure(tmp_path, monkeypatch):
+    from pm.environments import install_state_dir
+    core, psite = _sealed_core(tmp_path)
+    install_state_dir(core).mkdir(parents=True, exist_ok=True)
+    plug = read_python_declaration(_write_plugin(tmp_path / "core-plug",
+                                                 manifest='name: core-plug\npython_dependencies: ["corepkg>=1,<2"]\n'))
+    assert needs_workspace_member(plug, project_root=core) is False
+
+    shutil.rmtree(psite / "corepkg-1.2.0.dist-info")
+    _new_process(monkeypatch)
+    assert needs_workspace_member(plug, project_root=core) is True
+
+
+def test_no_install_state_folder_is_created_to_store_the_closure(tmp_path):
+    from pm.environments import install_state_dir
+    core, _ = _sealed_core(tmp_path)
+    plug = read_python_declaration(_write_plugin(tmp_path / "core-plug",
+                                                 manifest='name: core-plug\npython_dependencies: ["corepkg>=1,<2"]\n'))
+    assert needs_workspace_member(plug, project_root=core) is False
+    assert not install_state_dir(core).exists()
