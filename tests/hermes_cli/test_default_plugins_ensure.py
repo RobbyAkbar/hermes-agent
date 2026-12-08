@@ -511,7 +511,7 @@ def test_ensure_offline_fails_open_without_attempting_installs(tmp_path, monkeyp
     assert sorted(name for _, name in calls) == ["hermes-security", "langfuse"]
 
 
-def test_ensure_offline_with_expired_stale_cache_fails_open_without_installing(tmp_path, monkeypatch, capsys):
+def test_ensure_offline_with_expired_stale_cache_fails_open_without_installing(tmp_path, monkeypatch):
     """Returning user goes offline with an expired (>6h, <24h) stale cache/plugin-catalog.json:
     ensure_defaults delegates catalog discovery to the ensure child (bounding slow HTTP by --timeout),
     the child detects the failed fetch via live_fetch_recently_failed(), and fails open with exit=2
@@ -551,8 +551,8 @@ def test_ensure_offline_with_expired_stale_cache_fails_open_without_installing(t
         lambda *_a, **_k: pytest.fail("must not install when offline with stale cache"),
     )
 
-    code = default_plugins.main(["ensure", "--json"])
-    payload = _parse_single_json_line(capsys.readouterr().out)
+    # A profile-scoped ensure still waits on discovery; a boot's root ensure leaves it to the background pass.
+    code, payload = default_plugins.ensure_defaults(homes=[home], say=lambda _m: None)
     assert code == default_plugins.ENSURE_EXIT_OWED
     assert payload["state"] == "owed"
     assert payload["installed"] == []

@@ -423,6 +423,15 @@ def ensure_defaults(
             if status == "done":
                 return detail
             pending_before = detail
+    elif homes is None and not unreadable_homes:
+        # Fork: no fresh catalog cache (every new home, every start past the TTL). Judging pending defaults
+        # would cost the catalog fetch, or ~1.3 s parsing the in-tree YAML, on every such start, so the start
+        # does not wait: the detached pass refreshes the cache and installs what is pending as it lands.
+        try:
+            _dp.spawn_install()
+        except OSError as exc:  # still owed; the next start retries
+            emit(f"default plugins: could not start the installer: {exc}")
+        return ENSURE_EXIT_OK, _ensure_payload("background", [], [], [], t0)
 
     if time.monotonic() >= deadline:
         owed = list(pending_before) if pending_before else ["live catalog"]
