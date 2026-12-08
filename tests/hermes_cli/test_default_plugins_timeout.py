@@ -9,6 +9,7 @@ it instead of recording the half-installed tree as the user's.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import textwrap
 import threading
@@ -212,7 +213,7 @@ def test_slow_catalog_discovery_is_bounded_by_timeout_and_returns_3(tmp_path, mo
                         lambda args=(): _child_script(tmp_path, args, wait_for_file=release_file, installed=["langfuse"]))
     started = time.monotonic()
     try:
-        code, payload = default_plugins.ensure_defaults(timeout=0.3, say=lambda _m: None)
+        code, payload = default_plugins.ensure_defaults(timeout=0.3, homes=[home], say=lambda _m: None)
         elapsed = time.monotonic() - started
         assert code == default_plugins.ENSURE_EXIT_TIMEOUT
         assert payload["state"] == "timeout"
@@ -224,6 +225,36 @@ def test_slow_catalog_discovery_is_bounded_by_timeout_and_returns_3(tmp_path, mo
 
     wait_until(lambda: bool(_result(home)), timeout=20, what="detached discovery child result")
     assert _result(home).get("installed") == ["langfuse"]
+
+
+def _write_expired_cache(home: Path, entries: list[dict]) -> None:
+    cache = home / "cache" / "plugin-catalog.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+    past_ttl = time.time() - pc.LIVE_CATALOG_TTL_SECONDS - 60
+    os.utime(cache, (past_ttl, past_ttl))
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_start_does_not_wait_on_catalog_discovery(tmp_path, monkeypatch, cached):
+    """A boot whose home has no fresh catalog cache (a new home, or one past the TTL) returns at once and
+    leaves discovery and installs to the detached pass, instead of waiting on the fetch or the YAML parse."""
+    home = tmp_path / "fresh-home"
+    home.mkdir()
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-fresh-1")
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    monkeypatch.setattr(pc, "load_catalog", lambda *_a, **_k: pytest.fail("parent must not parse the catalog"))
+    monkeypatch.setattr(pc, "_download_live_catalog", lambda *_a, **_k: pytest.fail("parent must not do HTTP"))
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child", lambda *_a: pytest.fail("the start must not wait on a child"))
+    if cached:
+        _write_expired_cache(home, [_entry_dict("langfuse")])  # names a default not installed yet
+    spawned = []
+    monkeypatch.setattr(default_plugins, "_popen_detached", spawned.append)
+    code, payload = default_plugins.ensure_defaults(timeout=30, say=lambda _m: None)
+    assert (code, payload["state"]) == (default_plugins.ENSURE_EXIT_OK, "background")
+    assert len(spawned) == 1
 
 
 @pytest.mark.parametrize("installed,owed,code,state", [
