@@ -474,3 +474,23 @@ def test_a_start_beside_the_background_default_install_says_it_connects_without_
         assert "next" not in notices[0], notices
     else:
         assert "still installing plugins" in notices[0] and "next" in notices[0], notices
+
+def test_pending_entries_reads_the_home_dotenv_once_for_the_whole_catalog(tmp_path, monkeypatch):
+    """A gateway start waits on this pass: reading the home's .env again for every catalog platform entry
+    cost ~0.7 s, so it is resolved once and every entry checks its credentials against that."""
+    from hermes_cli import catalog_platforms, env_loader
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("FLUXER_BOT_TOKEN=tok\n", encoding="utf-8")
+    monkeypatch.delenv("FLUXER_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    reads = []
+    real = env_loader.resolve_home_dotenv
+    monkeypatch.setattr(env_loader, "resolve_home_dotenv", lambda h, **kw: reads.append(h) or real(h, **kw))
+
+    pending = [entry.name for entry in catalog_platforms.pending_entries(home)]
+
+    assert "fluxer-platform" in pending
+    assert len(reads) == 1

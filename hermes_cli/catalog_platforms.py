@@ -27,12 +27,13 @@ logger = logging.getLogger(__name__)
 _attempted: dict[str, str] = {}  # home key -> settings fingerprint last tried
 
 
-def _configured(entry, home: Path) -> bool:
+def _configured(entry, home: Path, dotenv: dict[str, str]) -> bool:
     """Every env name *entry* requires resolves for *home* (dotenv layers, its secret scope, the process
-    env for the launch home): read as :func:`left_core_migration.homes._home_env` reads a platform credential."""
+    env for the launch home): read as :func:`left_core_migration.homes._home_env` reads a platform credential.
+    *dotenv* is *home*'s resolved dotenv layers, read once for the whole catalog."""
     from hermes_cli.left_core_migration.homes import _home_env
     names = entry.capabilities.requires_env
-    return bool(names) and all(_home_env(home, name, process_env=True) for name in names)
+    return bool(names) and all(_home_env(home, name, process_env=True, dotenv=dotenv) for name in names)
 
 
 def _served_env(home: Path) -> set[str]:
@@ -88,10 +89,12 @@ def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     from hermes_cli.plugin_identity import plugin_identity
     owned = {feature.plugin for feature in LEFT_CORE}
     done = _recorded(home)
+    from hermes_cli.env_loader import resolve_home_dotenv
     catalog = _catalog if _catalog is not None else _catalog_entries(allow_network=fetch_allowed(home))
+    dotenv = resolve_home_dotenv(home)
     candidates = [entry for entry in catalog
                   if entry.category == "platform" and entry.name not in owned and entry.name not in done
-                  and _configured(entry, home) and _installed_dir(home, entry) is None
+                  and _configured(entry, home, dotenv) and _installed_dir(home, entry) is None
                   and not _plugins_listed(home, plugin_identity(entry.name))[1]]
     served = _served_env(home) | _left_core_env() if candidates else set()
     return [entry for entry in candidates if not set(entry.capabilities.requires_env) <= served]

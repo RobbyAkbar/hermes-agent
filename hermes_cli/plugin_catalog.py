@@ -272,17 +272,64 @@ def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
 
 # ── In-tree catalog ──────────────────────────────────────────────────────────
 
+CATALOG_INDEX_NAME = ".catalog-index.json"
+
+
+def write_catalog_index(catalog_dir: Optional[Path] = None) -> Path:
+    """Write every catalog file's parsed mapping with its size and mtime to :data:`CATALOG_INDEX_NAME`
+    (an image build runs this): :func:`load_catalog` then reads one JSON file instead of parsing ~2.7k
+    YAML files (~1.3 s), for each file whose size and mtime still match. A mapping JSON cannot carry
+    unchanged is left out, so that file is parsed as before."""
+    from utils import atomic_write_text
+    root = catalog_dir or get_catalog_dir()
+    files: dict[str, dict] = {}
+    for path in sorted(root.glob("*.yaml")):
+        data = _read_yaml(path)
+        try:
+            if data is None or json.loads(json.dumps(data)) != data:
+                continue
+        except (TypeError, ValueError):
+            continue
+        st = path.stat()
+        files[path.name] = {"mtime": int(st.st_mtime), "size": st.st_size, "data": data}
+    index = root / CATALOG_INDEX_NAME
+    atomic_write_text(index, json.dumps({"files": files}), tmp_prefix=f"{index.name}.tmp-")
+    return index
+
+
+def _read_catalog_index(root: Path) -> dict:
+    try:
+        files = json.loads((root / CATALOG_INDEX_NAME).read_text(encoding="utf-8")).get("files")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return files if isinstance(files, dict) else {}
+
+
+def _read_catalog_file(path: Path, index: dict) -> Any:
+    hit = index.get(path.name)
+    if isinstance(hit, dict):
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        # Whole seconds: an image layer keeps no finer mtime than tar does.
+        if hit.get("mtime") == int(st.st_mtime) and hit.get("size") == st.st_size:
+            return hit.get("data")
+    return _read_yaml(path)
+
+
 def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
     """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
     Malformed entries are skipped with a warning — never raises."""
     root = catalog_dir or get_catalog_dir()
     if not root.is_dir():
         return []
+    index = _read_catalog_index(root)
     entries = []
     for path in sorted(root.glob("*.yaml")):
         if path.name == "removed.yaml":
             continue
-        data = _read_yaml(path)
+        data = _read_catalog_file(path, index)
         entry = entry_from_mapping(data, str(path)) if data is not None else None
         if entry is not None:
             entries.append(entry)

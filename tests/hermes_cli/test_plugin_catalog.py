@@ -34,6 +34,23 @@ def test_shipped_catalog_entries_are_all_valid_and_pinned():
 
 
 
+def test_catalog_index_serves_unchanged_files_and_a_changed_file_is_parsed_again(tmp_path, monkeypatch):
+    """The build-time index stands in for each YAML file whose size and mtime it recorded; an edited file
+    is parsed from YAML again, so the index never serves an entry the file no longer says."""
+    (tmp_path / "a.yaml").write_text(yaml.safe_dump(_entry("alpha", description="one")))
+    (tmp_path / "b.yaml").write_text(yaml.safe_dump(_entry("beta", description="two")))
+    pc.write_catalog_index(tmp_path)
+    (tmp_path / "b.yaml").write_text(yaml.safe_dump(_entry("beta", description="edited after the build")))
+    whole_second = int((tmp_path / "a.yaml").stat().st_mtime)
+    os.utime(tmp_path / "a.yaml", (whole_second, whole_second))  # what an image layer export keeps
+    parsed = []
+    real_read = pc._read_yaml
+    monkeypatch.setattr(pc, "_read_yaml", lambda path: parsed.append(path.name) or real_read(path))
+    entries = {e.name: e.description for e in pc.load_catalog(tmp_path)}
+    assert entries == {"alpha": "one", "beta": "edited after the build"}
+    assert parsed == ["b.yaml"]
+
+
 def test_verified_tier_survives_load_and_unknown_tier_is_rejected(tmp_path):
     """``tier`` is official/verified/community (Nous-granted badges); anything else skips the entry."""
     (tmp_path / "a.yaml").write_text(yaml.safe_dump(_entry("vendor", tier="verified")))
