@@ -30,6 +30,11 @@ class PendingControls:
                       'command': _redact_approval_command(data.get('command', '')),
                       'description': _redact_approval_command(data.get('description', '')),
                       'choices': choices}
+            # The allowlist key (not the command) lets observers tell a plugin-rule approval from others.
+            if isinstance(data.get('pattern_key'), str):
+                prompt['pattern_key'] = data['pattern_key']
+            if isinstance(data.get('pattern_keys'), list):
+                prompt['pattern_keys'] = [k for k in data['pattern_keys'] if isinstance(k, str)]
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']
